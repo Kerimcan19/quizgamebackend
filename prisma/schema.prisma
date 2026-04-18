@@ -1,0 +1,74 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id        String   @id @default(uuid())
+  email     String   @unique
+  password  String
+  username  String
+  credits   Int      @default(0)
+  createdAt DateTime @default(now())
+
+userItems UserItem[]
+
+  gamePlayers GamePlayer[]
+}
+
+model Question {
+  id        String  @id @default(uuid())
+  question  String
+  options   Json
+  answer    String
+  createdAt DateTime @default(now())
+}
+
+model Game {
+  id        String   @id @default(uuid())
+  status    String   // waiting, active, finished
+  createdAt DateTime @default(now())
+
+  players GamePlayer[]
+}
+
+model GamePlayer {
+  id       String @id @default(uuid())
+  userId   String
+  gameId   String
+  score    Int    @default(0)
+
+  user User @relation(fields: [userId], references: [id])
+  game Game @relation(fields: [gameId], references: [id])
+}
+
+model Answer {
+  id          String @id @default(uuid())
+  userId      String
+  questionId  String
+  isCorrect   Boolean
+  time        Int
+}
+
+model UserItem {
+  id        String @id @default(uuid())
+  userId    String
+  itemId    String
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id])
+  item StoreItem @relation(fields: [itemId], references: [id])
+}
+
+model StoreItem {
+  id     String @id @default(uuid())
+  name   String
+  price  Int
+  stock  Int
+
+  users  UserItem[]
+}
