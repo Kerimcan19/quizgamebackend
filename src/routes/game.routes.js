@@ -6,13 +6,15 @@ import {
   joinGame,
   finishGame,
   startGame,
-  getNextQuestion
+  getNextQuestion,
+  getPrivateGamesByFriends
 } from "../controllers/game.controller.js";
 
 const router = express.Router();
 
 router.post("/", createGame);        // oyun oluştur
 router.get("/", getGames);           // tüm oyunlar
+router.get("/private/:userId", getPrivateGamesByFriends); // arkadaşların özel oyunları
 router.get("/:id", getGameById);     // oyun detayı
 router.post("/:id/join", joinGame);  // oyuna katıl
 router.post("/:id/finish", finishGame); // oyunu bitir

@@ -15,9 +15,21 @@ model User {
   credits   Int      @default(0)
   createdAt DateTime @default(now())
 
-userItems UserItem[]
+  userItems             UserItem[]
+  gamePlayers           GamePlayer[]
+  sentFriendRequests    Friendship[] @relation("SentRequests")
+  receivedFriendRequests Friendship[] @relation("ReceivedRequests")
+}
 
-  gamePlayers GamePlayer[]
+model Friendship {
+  id         String   @id @default(uuid())
+  senderId   String
+  receiverId String
+  status     String   @default("PENDING") // PENDING, ACCEPTED, REJECTED
+  createdAt  DateTime @default(now())
+
+  sender   User @relation("SentRequests",     fields: [senderId],   references: [id])
+  receiver User @relation("ReceivedRequests", fields: [receiverId], references: [id])
 }
 
 model Question {
@@ -33,6 +45,8 @@ model Question {
 model Game {
   id        String   @id @default(uuid())
   status    String   // waiting, active, finished
+  type      String   @default("MATCHED")  // MATCHED, PRIVATE
+  createdBy String?
   createdAt DateTime @default(now())
 
   players GamePlayer[]

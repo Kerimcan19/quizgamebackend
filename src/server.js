@@ -13,10 +13,13 @@ const io = new Server(server, {
   },
 });
 
-  initGameSocket(io);
+// App'a socket.io instance'ını pass et
+app.locals.io = io;
+
+initGameSocket(io);
 initSocket(io);
-  console.log("Game socket initialized");
-  console.log("Matchmaking socket initialized");
+console.log("Game socket initialized");
+console.log("Matchmaking socket initialized");
 
   
 

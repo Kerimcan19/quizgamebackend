@@ -6,11 +6,41 @@ const QUESTION_COUNT = 5;
 ////////////////////
 export const createGame = async (req, res) => {
   try {
+    const { type = "MATCHED", createdBy, invitedUserId } = req.body;
+
     const game = await prisma.game.create({
       data: {
         status: "WAITING",
+        type,
+        createdBy,
       },
     });
+
+    // Oyun oluşturanı oyuncuya ekle
+    if (createdBy) {
+      await prisma.gamePlayer.create({
+        data: {
+          userId: createdBy,
+          gameId: game.id,
+        },
+      });
+    }
+
+    // Eğer özel oyun ise ve davet varsa, socket event gönder
+    if (type === "PRIVATE" && invitedUserId) {
+      const io = req.app.locals.io;
+      const creator = await prisma.user.findUnique({
+        where: { id: createdBy },
+        select: { username: true },
+      });
+
+      io.emit("gameInvite", {
+        gameId: game.id,
+        invitedUserId,
+        creatorId: createdBy,
+        creatorName: creator?.username,
+      });
+    }
 
     res.json(game);
   } catch (err) {
@@ -26,6 +56,51 @@ export const getGames = async (req, res) => {
     const games = await prisma.game.findMany({
       include: {
         players: true,
+      },
+    });
+
+    res.json(games);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+};
+
+export const getPrivateGamesByFriends = async (req, res) => {
+  try {
+    const { userId } = req.params;
+
+    // Kullanıcının arkadaşları
+    const friendships = await prisma.friendship.findMany({
+      where: {
+        status: "ACCEPTED",
+        OR: [
+          { senderId: userId },
+          { receiverId: userId },
+        ],
+      },
+    });
+
+    const friendIds = friendships.map((f) =>
+      f.senderId === userId ? f.receiverId : f.senderId
+    );
+
+    // Arkadaşlar tarafından oluşturulan WAITING özel oyunlar
+    const games = await prisma.game.findMany({
+      where: {
+        type: "PRIVATE",
+        status: "WAITING",
+        createdBy: {
+          in: friendIds,
+        },
+      },
+      include: {
+        players: {
+          include: {
+            user: {
+              select: { id: true, username: true },
+            },
+          },
+        },
       },
     });
 
@@ -84,6 +159,23 @@ export const joinGame = async (req, res) => {
       return res.status(400).json({ message: "Game is full" });
     }
 
+    // PRIVATE oyunlarda arkadaş kontrolü
+    if (game.type === "PRIVATE") {
+      const friendship = await prisma.friendship.findFirst({
+        where: {
+          status: "ACCEPTED",
+          OR: [
+            { senderId: userId, receiverId: game.createdBy },
+            { senderId: game.createdBy, receiverId: userId },
+          ],
+        },
+      });
+
+      if (!friendship) {
+        return res.status(403).json({ message: "Not friends with the host" });
+      }
+    }
+
     const player = await prisma.gamePlayer.create({
       data: {
         userId,
@@ -112,6 +204,12 @@ export const finishGame = async (req, res) => {
   try {
     const { id } = req.params;
 
+    const game = await prisma.game.findUnique({ where: { id } });
+
+    if (!game) {
+      return res.status(404).json({ message: "Game not found" });
+    }
+
     const players = await prisma.gamePlayer.findMany({
       where: { gameId: id },
       include: { user: true },
@@ -120,28 +218,31 @@ export const finishGame = async (req, res) => {
     // sıralama yap (en yüksek skora göre)
     const ranking = players.sort((a, b) => b.score - a.score);
 
-    // ilk 3 kişiye kredi ver
-    const credits = [30, 20, 10]; // 1., 2., 3. sıradakiler
     const awardedPlayers = [];
 
-    for (let i = 0; i < Math.min(3, ranking.length); i++) {
-      const player = ranking[i];
-      const creditAmount = credits[i];
+    // sadece MATCHED oyunlarda kredi ver
+    if (game.type === "MATCHED") {
+      const credits = [30, 20, 10]; // 1., 2., 3. sıradakiler
 
-      await prisma.user.update({
-        where: { id: player.userId },
-        data: {
-          credits: {
-            increment: creditAmount,
+      for (let i = 0; i < Math.min(3, ranking.length); i++) {
+        const player = ranking[i];
+        const creditAmount = credits[i];
+
+        await prisma.user.update({
+          where: { id: player.userId },
+          data: {
+            credits: {
+              increment: creditAmount,
+            },
           },
-        },
-      });
+        });
 
-      awardedPlayers.push({
-        rank: i + 1,
-        player,
-        creditsAwarded: creditAmount,
-      });
+        awardedPlayers.push({
+          rank: i + 1,
+          player,
+          creditsAwarded: creditAmount,
+        });
+      }
     }
 
     await prisma.game.update({
@@ -155,6 +256,7 @@ export const finishGame = async (req, res) => {
       message: "Game finished",
       ranking,
       awards: awardedPlayers,
+      gameType: game.type,
     });
   } catch (err) {
     res.status(500).json({ error: err.message });

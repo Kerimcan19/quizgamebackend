@@ -19,6 +19,23 @@ export const initGameSocket = (io) => {
         return;
       }
 
+      // Oyunda kaç oyuncu var kontrol et
+      const playerCount = await prisma.gamePlayer.count({
+        where: { gameId },
+      });
+
+      console.log(`Game ${gameId}: ${playerCount} player(s)`);
+
+      // 2 oyuncu yoksa countdown başlatma ama room'da kalsın
+      if (playerCount < 2) {
+        console.log("Waiting for more players...");
+        // Henüz oyun başlamadı, listener'ları aktif tutmak gerek ama başlamıyor
+        io.to(gameId).emit("gameStatus", { status: "WAITING", playersCount: playerCount });
+        return;
+      }
+
+      console.log("🔥 BOTH PLAYERS JOINED! STARTING COUNTDOWN!");
+
       // Oyunu başlatılmış olarak işaretle
       activeGames.add(gameId);
 
@@ -146,9 +163,50 @@ export const initGameSocket = (io) => {
           });
 
           // 15 saniye timer
-          setTimeout(() => {
-            index++;
-            sendQuestion();
+          const questionTimer = setTimeout(async () => {
+            try {
+              // Sorunun sonunda doğru cevabı ve tüm oyuncu cevaplarını gönder
+              const answers = await prisma.answer.findMany({
+                where: { questionId: q.id, gameId },
+              });
+
+              // Tüm kullanıcıları getir
+              const userIds = [...new Set(answers.map((a) => a.userId))];
+              const users = await prisma.user.findMany({
+                where: { id: { in: userIds } },
+              });
+              const userMap = Object.fromEntries(users.map((u) => [u.id, u.username]));
+
+              const standings = await prisma.gamePlayer.findMany({
+                where: { gameId },
+                include: { user: true },
+                orderBy: { score: "desc" },
+              });
+
+              console.log(`📊 Question ${index} finished, sending results for game ${gameId}`);
+              io.to(gameId).emit("questionResult", {
+                correctAnswer: q.answer,
+                playerAnswers: answers.map((a) => ({
+                  userId: a.userId,
+                  username: userMap[a.userId] || "Unknown",
+                  answer: a.answer,
+                  isCorrect: a.isCorrect,
+                })),
+                standings,
+              });
+
+              console.log(`⏳ Waiting 3 seconds before next question for game ${gameId}`);
+              // 3 saniye sonra sıradaki soruya geç
+              setTimeout(() => {
+                console.log(`➡️ Sending next question (index ${index + 1}) for game ${gameId}`);
+                index++;
+                sendQuestion();
+              }, 3000);
+            } catch (err) {
+              console.error("Error in question timer:", err);
+              index++;
+              sendQuestion();
+            }
           }, QUESTION_DURATION);
         };
 

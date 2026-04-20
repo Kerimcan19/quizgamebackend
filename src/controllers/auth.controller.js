@@ -46,7 +46,7 @@ export const login = async (req, res) => {
 
 export const getMe = async (req, res) => {
   try {
-    const { userId } = req.body;
+    const userId = req.userId;
 
     const user = await prisma.user.findUnique({
       where: { id: userId },
