@@ -61,7 +61,7 @@ export const buyItem = async (req, res) => {
     }
 
     // kredi düş
-    await prisma.user.update({
+    const updatedUser = await prisma.user.update({
       where: { id: userId },
       data: {
         credits: {
@@ -91,6 +91,12 @@ export const buyItem = async (req, res) => {
     res.json({
       message: "Purchase successful",
       userItem,
+      user: {
+        id: updatedUser.id,
+        email: updatedUser.email,
+        username: updatedUser.username,
+        credits: updatedUser.credits,
+      },
     });
   } catch (err) {
     res.status(500).json({ error: err.message });

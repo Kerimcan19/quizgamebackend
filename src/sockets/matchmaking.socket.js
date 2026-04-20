@@ -12,6 +12,12 @@ export const initSocket = (io) => {
     socket.on("joinQueue", async ({ userId }) => {
       console.log("queue join:", userId);
 
+      // Aynı oyuncunun 2 kere queue'ya katılmasını engelle
+      if (waitingUser && waitingUser.userId === userId) {
+        console.log("User already in queue:", userId);
+        return;
+      }
+
       if (!waitingUser) {
         waitingUser = { socket, userId };
         return;
@@ -41,14 +47,9 @@ export const initSocket = (io) => {
       // room oluştur
       const roomId = game.id;
 
-      player1.socket.join(roomId);
-      player2.socket.join(roomId);
+      player1.socket.emit("startGame", { gameId: roomId });
+      player2.socket.emit("startGame", { gameId: roomId });
 
-      // frontend’e bildir
-      io.to(roomId).emit("matchFound", {
-        gameId: game.id,
-        players: [player1.userId, player2.userId],
-      });
       await prisma.game.update({
   where: { id: game.id },
   data: { status: "ACTIVE" },

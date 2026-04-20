@@ -93,3 +93,27 @@ export const deleteQuestion = async (req, res) => {
     res.status(500).json({ error: err.message });
   }
 };
+
+//Bulk Create//
+export const createManyQuestions = async (req, res) => {
+  try {
+    const questions = req.body;
+
+    const formatted = questions.map(q => ({
+      question: q.question,
+      options: typeof q.options === "string"
+        ? JSON.parse(q.options)
+        : q.options,
+      answer: q.answer
+    }));
+
+    const result = await prisma.question.createMany({
+      data: formatted,
+      skipDuplicates: true
+    });
+
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+};

@@ -13,7 +13,13 @@ const io = new Server(server, {
   },
 });
 
+  initGameSocket(io);
 initSocket(io);
+  console.log("Game socket initialized");
+  console.log("Matchmaking socket initialized");
+
+  
+
 
 server.listen(5000, () => {
   console.log("Server running on 5000");

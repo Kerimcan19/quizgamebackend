@@ -114,20 +114,35 @@ export const finishGame = async (req, res) => {
 
     const players = await prisma.gamePlayer.findMany({
       where: { gameId: id },
+      include: { user: true },
     });
 
-    // kazananı bul
-    const winner = players.sort((a, b) => b.score - a.score)[0];
+    // sıralama yap (en yüksek skora göre)
+    const ranking = players.sort((a, b) => b.score - a.score);
 
-    // kredi ver
-    await prisma.user.update({
-      where: { id: winner.userId },
-      data: {
-        credits: {
-          increment: 10,
+    // ilk 3 kişiye kredi ver
+    const credits = [30, 20, 10]; // 1., 2., 3. sıradakiler
+    const awardedPlayers = [];
+
+    for (let i = 0; i < Math.min(3, ranking.length); i++) {
+      const player = ranking[i];
+      const creditAmount = credits[i];
+
+      await prisma.user.update({
+        where: { id: player.userId },
+        data: {
+          credits: {
+            increment: creditAmount,
+          },
         },
-      },
-    });
+      });
+
+      awardedPlayers.push({
+        rank: i + 1,
+        player,
+        creditsAwarded: creditAmount,
+      });
+    }
 
     await prisma.game.update({
       where: { id },
@@ -138,7 +153,8 @@ export const finishGame = async (req, res) => {
 
     res.json({
       message: "Game finished",
-      winner,
+      ranking,
+      awards: awardedPlayers,
     });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -149,13 +165,10 @@ export const startGame = async (req, res) => {
   try {
     const { id } = req.params; // gameId
 
-    // random soruları çek
-    const questions = await prisma.question.findMany({
-      take: QUESTION_COUNT,
-      orderBy: {
-        createdAt: "desc", // şimdilik random yerine bu
-      },
-    });
+    // Tüm soruları çek ve rastgele karıştır
+    const allQuestions = await prisma.question.findMany();
+    const shuffled = allQuestions.sort(() => Math.random() - 0.5);
+    const questions = shuffled.slice(0, QUESTION_COUNT);
 
     if (questions.length < QUESTION_COUNT) {
       return res.status(400).json({ message: "Not enough questions" });

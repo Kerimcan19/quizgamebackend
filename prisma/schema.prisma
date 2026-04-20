@@ -26,6 +26,8 @@ model Question {
   options   Json
   answer    String
   createdAt DateTime @default(now())
+
+  gameQuestions GameQuestion[]
 }
 
 model Game {
@@ -34,6 +36,17 @@ model Game {
   createdAt DateTime @default(now())
 
   players GamePlayer[]
+  questions GameQuestion[]
+}
+
+model GameQuestion {
+  id         String @id @default(uuid())
+  gameId     String
+  questionId String
+  order      Int
+
+  game Game @relation(fields: [gameId], references: [id])
+  question Question @relation(fields: [questionId], references: [id])
 }
 
 model GamePlayer {
@@ -50,6 +63,7 @@ model Answer {
   id          String @id @default(uuid())
   userId      String
   questionId  String
+  gameId      String
   isCorrect   Boolean
   time        Int
 }
