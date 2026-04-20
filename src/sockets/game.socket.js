@@ -1,6 +1,7 @@
 import prisma from "../config/db.js";
 
 const activeGames = new Set(); // Başlamış oyunları takip et
+const settingUpGames = new Set(); // Setup işleminde olan oyunları takip et
 
 export const initGameSocket = (io) => {
   io.on("connection", (socket) => {
@@ -15,7 +16,13 @@ export const initGameSocket = (io) => {
 
       // Oyun zaten başlamışsa, yeni oyuncu sadece odaya katılsın
       if (activeGames.has(gameId)) {
-        console.log("Game already started for:", gameId);
+        console.log("✓ Game already started for:", gameId);
+        return;
+      }
+
+      // Setup işleminde mi kontrol et (race condition'u önle)
+      if (settingUpGames.has(gameId)) {
+        console.log("⏳ Game setup already in progress for:", gameId);
         return;
       }
 
@@ -36,10 +43,13 @@ export const initGameSocket = (io) => {
 
       console.log("🔥 BOTH PLAYERS JOINED! STARTING COUNTDOWN!");
 
+      // Setup'ı başlatmış olarak işaretle
+      settingUpGames.add(gameId);
+
       // Oyunu başlatılmış olarak işaretle
       activeGames.add(gameId);
 
-      const QUESTION_COUNT = 5;
+      const QUESTION_COUNT = 3;
 
       // Zaten oluşturulmuş mu kontrol et
       let questions = await prisma.gameQuestion.findMany({
@@ -48,40 +58,92 @@ export const initGameSocket = (io) => {
         include: { question: true },
       });
 
+      console.log(`🔍 Game ${gameId} already has ${questions.length} GameQuestions`);
+
       // Eğer yoksa oluştur
       if (questions.length === 0) {
         const allQuestions = await prisma.question.findMany();
 
         if (allQuestions.length === 0) {
-          console.log("No questions in database");
+          console.log("❌ No questions in database");
           activeGames.delete(gameId);
           return;
         }
 
-        // Soruları rastgele karıştır
-        const shuffled = allQuestions.sort(() => Math.random() - 0.5);
+        console.log(`📚 Total questions in DB: ${allQuestions.length}`);
+
+        // Benzersiz soruları seç
+        const uniqueQuestions = [];
+        const seenIds = new Set();
+        for (const q of allQuestions) {
+          if (!seenIds.has(q.id)) {
+            seenIds.add(q.id);
+            uniqueQuestions.push(q);
+          }
+        }
+        console.log(`✓ Unique questions: ${uniqueQuestions.length}`);
+
+        // Yeterli soru var mı kontrol et
+        if (uniqueQuestions.length < QUESTION_COUNT) {
+          console.log(`⚠️ Only ${uniqueQuestions.length} unique questions available, need ${QUESTION_COUNT}`);
+        }
+
+        // Fisher-Yates shuffle
+        const shuffled = [...uniqueQuestions];
+        for (let i = shuffled.length - 1; i > 0; i--) {
+          const j = Math.floor(Math.random() * (i + 1));
+          [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+        }
+
+        // Sadece QUESTION_COUNT kadar seç (yeterli soru yoksa hepsini al)
         const questionsToUse = shuffled.slice(0, Math.min(QUESTION_COUNT, shuffled.length));
-        console.log(`Found ${allQuestions.length} questions, using ${questionsToUse.length}`);
+        console.log(`🎯 Selected ${questionsToUse.length} questions for game (limit: ${QUESTION_COUNT})`);
+        console.log(`📝 Question IDs: ${questionsToUse.map((q) => q.id).join(", ")}`);
 
-        // GameQuestion oluştur
-        await Promise.all(
-          questionsToUse.map((q, index) =>
-            prisma.gameQuestion.create({
-              data: {
-                gameId,
-                questionId: q.id,
-                order: index,
-              },
-            })
-          )
-        );
+        // Duplicate ID kontrolü
+        const selectedIds = new Set(questionsToUse.map(q => q.id));
+        if (selectedIds.size !== questionsToUse.length) {
+          console.error("❌ ERROR: Duplicate questions selected!", questionsToUse.map(q => q.id));
+        }
 
-        // Yeni oluşturulan soruları getir
-        questions = await prisma.gameQuestion.findMany({
+        // Oluşturmadan ÖNCE database'de kontrol et (race condition önleme)
+        const doubleCheckQuestions = await prisma.gameQuestion.count({
           where: { gameId },
-          orderBy: { order: "asc" },
-          include: { question: true },
         });
+
+        if (doubleCheckQuestions > 0) {
+          console.log(`✓ Questions already created by another socket, loading them`);
+          questions = await prisma.gameQuestion.findMany({
+            where: { gameId },
+            orderBy: { order: "asc" },
+            take: QUESTION_COUNT,
+            include: { question: true },
+          });
+        } else {
+          // GameQuestion oluştur
+          console.log(`⏳ Creating ${questionsToUse.length} GameQuestion records...`);
+          await Promise.all(
+            questionsToUse.map((q, index) =>
+              prisma.gameQuestion.create({
+                data: {
+                  gameId,
+                  questionId: q.id,
+                  order: index,
+                },
+              })
+            )
+          );
+          console.log(`✅ GameQuestion records created`);
+
+          // Yeni oluşturulan soruları getir (sadece QUESTION_COUNT kadar)
+          questions = await prisma.gameQuestion.findMany({
+            where: { gameId },
+            orderBy: { order: "asc" },
+            take: QUESTION_COUNT,
+            include: { question: true },
+          });
+        }
+        console.log(`✅ Game ${gameId} loaded with ${questions.length} questions`);
       }
 
       if (questions.length === 0) {
@@ -106,10 +168,26 @@ export const initGameSocket = (io) => {
       setTimeout(() => {
         console.log("🔥 GAME STARTED:", gameId);
         let index = 0;
-        const QUESTION_DURATION = 15000; // 15 saniye
+        const QUESTION_DURATION = 10000; // 10 saniye
 
         const sendQuestion = async () => {
+          console.log(`📋 sendQuestion called: index=${index}, questions.length=${questions.length}`);
           if (index >= questions.length) {
+            console.log(`🏁 GAME FINISHED: All ${questions.length} questions done!`);
+
+            // Check if credits already awarded for this game
+            const game = await prisma.game.findUnique({
+              where: { id: gameId },
+            });
+
+            if (game && game.creditsAwarded) {
+              console.log(`⚠️ Credits already awarded for game ${gameId}, skipping...`);
+              io.to(gameId).emit("gameFinished", { standings: [] });
+              activeGames.delete(gameId);
+              settingUpGames.delete(gameId);
+              return;
+            }
+
             // Oyun bittiğinde sıralamayı al ve credits ver
             const standings = await prisma.gamePlayer.findMany({
               where: { gameId },
@@ -118,7 +196,7 @@ export const initGameSocket = (io) => {
             });
 
             // Top 3'e credits ver
-            const creditsReward = [30, 20, 10]; // 1st: 3, 2nd: 20, 3rd: 10
+            const creditsReward = [30, 20, 10];
 
             for (let i = 0; i < Math.min(standings.length, 3); i++) {
               const player = standings[i];
@@ -132,8 +210,15 @@ export const initGameSocket = (io) => {
               });
             }
 
+            // Mark game as credits awarded
+            await prisma.game.update({
+              where: { id: gameId },
+              data: { creditsAwarded: true },
+            });
+
             io.to(gameId).emit("gameFinished", { standings });
             activeGames.delete(gameId);
+            settingUpGames.delete(gameId);
             return;
           }
 
@@ -162,8 +247,9 @@ export const initGameSocket = (io) => {
             duration: QUESTION_DURATION,
           });
 
-          // 15 saniye timer
+          // 10 saniye timer
           const questionTimer = setTimeout(async () => {
+            console.log(`⏱️ TIMER EXPIRED for question ${index} in game ${gameId}`);
             try {
               // Sorunun sonunda doğru cevabı ve tüm oyuncu cevaplarını gönder
               const answers = await prisma.answer.findMany({
@@ -198,13 +284,14 @@ export const initGameSocket = (io) => {
               console.log(`⏳ Waiting 3 seconds before next question for game ${gameId}`);
               // 3 saniye sonra sıradaki soruya geç
               setTimeout(() => {
-                console.log(`➡️ Sending next question (index ${index + 1}) for game ${gameId}`);
                 index++;
+                console.log(`➡️ NOW calling sendQuestion with index=${index}, questions.length=${questions.length}`);
                 sendQuestion();
               }, 3000);
             } catch (err) {
-              console.error("Error in question timer:", err);
+              console.error("ERROR in question timer for question", index, ":", err.message);
               index++;
+              console.log(`❌ ERROR: Incrementing to index=${index}, calling sendQuestion`);
               sendQuestion();
             }
           }, QUESTION_DURATION);
