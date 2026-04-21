@@ -28,13 +28,6 @@ if (existing) {
     // doğru mu?
     const isCorrect = question.answer === answer;
 
-    // score hesaplama
-    let score = 0;
-
-    if (isCorrect) {
-      score = Math.max(100 - time, 10); // min 10 puan
-    }
-
     // cevabı kaydet
     const savedAnswer = await prisma.answer.create({
       data: {
@@ -46,22 +39,37 @@ if (existing) {
       },
     });
 
-    // oyuncu skorunu güncelle
-    await prisma.gamePlayer.updateMany({
-      where: {
-        userId,
-        gameId,
-      },
-      data: {
-        score: {
-          increment: score,
+    // Puan hesapla (sadece doğru cevaplar için)
+    let earnedPoints = 0;
+    if (isCorrect) {
+      // Zaman-tabanlı puanlama: 100 (hızlı) - 70 (yavaş) arasında
+      const QUESTION_DURATION = 5000; // 5 saniye
+      const maxPoints = 100;
+      const minPoints = 70;
+      const timeRange = maxPoints - minPoints;
+      earnedPoints = Math.max(minPoints, Math.round(maxPoints - ((time / QUESTION_DURATION) * timeRange)));
+
+      // Toplam puanı güncelle
+      const currentPlayer = await prisma.gamePlayer.findFirst({
+        where: { userId, gameId },
+      });
+
+      const newScore = (currentPlayer?.score || 0) + earnedPoints;
+
+      await prisma.gamePlayer.updateMany({
+        where: {
+          userId,
+          gameId,
         },
-      },
-    });
+        data: {
+          score: newScore,
+        },
+      });
+    }
 
     res.json({
       isCorrect,
-      score,
+      points: earnedPoints,
       answer: savedAnswer,
     });
   } catch (err) {
